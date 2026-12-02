@@ -19,10 +19,23 @@ CaptAgent
 Captagent is a powerful, flexible, completely modular HEP packet capture and mirroring framework for RTC, ready for _(virtually)_ any kind of IP protocol and encapsulation method - past, present - and future.
 
 ### Status
-[![Build Status](https://travis-ci.org/sipcapture/captagent.svg?branch=master)](https://travis-ci.org/sipcapture/captagent)
+[![Build Packages](https://github.com/sipcapture/captagent/actions/workflows/build.yml/badge.svg)](https://github.com/sipcapture/captagent/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/sipcapture/captagent)](https://github.com/sipcapture/captagent/releases/latest)
 
 ### Get Started
 Setup & Configuration instructions are available on the Project [Wiki](https://github.com/sipcapture/captagent/wiki/Installation)
+
+### Install from Packages
+Prebuilt `.deb` and `.rpm` packages are attached to every [release](https://github.com/sipcapture/captagent/releases/latest) for:
+- Debian 12 (bookworm) and Debian 13 (trixie): `captagent_<version>.<codename>.amd64.deb`
+- Rocky Linux 8, 9 and 10: `captagent-<version>.el<N>.rocky.x86_64.rpm`
+
+Install the file for your system with your package manager so runtime dependencies are pulled in, for example:
+
+```
+sudo apt install ./captagent_<version>.bookworm.amd64.deb
+sudo dnf install ./captagent-<version>.el9.rocky.x86_64.rpm
+```
 
 ### Build Dependencies (DEB/RPM)
 
@@ -68,7 +81,7 @@ Optional auto-install helper:
 ### Support
 If you found a bug or issue with the code, please raise an Issue on the project tracker.
 
-If you want to send a PR, please make sure to indent your code using our [format script](https://github.com/sipcapture/captagent/blob/dev/format_code.sh)
+If you want to send a PR, please make sure to indent your code using our [format script](https://github.com/sipcapture/captagent/blob/master/format_code.sh)
 
 If you have specific questions or require professional support please contact us at support@sipcapture.org
 
@@ -76,7 +89,7 @@ If you have specific questions or require professional support please contact us
 
 
 ### Developers
-Contributions to our project are always welcome! If you intend to participate and help us improve CAPTAGENT, we kindly ask you to sign a [CLA (Contributor License Agreement)](http://cla.qxip.net) and coordinate at best with the existing team via the [homer-dev](http://groups.google.com/group/homer-dev) mailing list.
+Contributions to our project are always welcome! If you intend to participate and help us improve CAPTAGENT, we kindly ask you to sign a [CLA (Contributor License Agreement)](https://cla-assistant.io/sipcapture/captagent) and coordinate at best with the existing team via the [homer-dev](http://groups.google.com/group/homer-dev) mailing list.
 
 
 ----------
