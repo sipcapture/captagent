@@ -33,6 +33,11 @@ jobs:
             builder: pkg/rocky/builder-rocky9
             artifact_pattern: "*.rpm"
             artifact_name: rocky9-package
+          - os_name: Rocky Linux 10
+            image: rockylinux/rockylinux:10
+            builder: pkg/rocky/builder-rocky10
+            artifact_pattern: "*.rpm"
+            artifact_name: rocky10-package
 
     steps:
       - name: Checkout repository

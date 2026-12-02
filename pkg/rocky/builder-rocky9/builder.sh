@@ -20,9 +20,6 @@ dnf -y install dnf-plugins-core
 # In Rocky Linux 9, powertools is called crb (CodeReady Builder)
 dnf -y config-manager --enable crb
 
-echo "ENABLE EPEL"
-dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
-
 dnf -y update
 
 # gcc - make
@@ -30,9 +27,6 @@ dnf -y install gcc make autoconf automake libtool m4
 
 # flex
 dnf -y install flex flex-devel
-
-# mcrypt
-dnf --enablerepo=epel -y install libmcrypt-devel
 
 # libuv
 dnf -y install libuv libuv-devel
@@ -48,9 +42,10 @@ gem install --no-document fpm -v 1.17.0
 dnf -y install openssl-devel
 
 # various
-dnf -y install json-c-devel expat-devel libpcap-devel bison pcre-devel
+dnf -y install json-c-devel expat-devel libpcap-devel bison
 
-DEPENDENCY="libmcrypt,expat,json-c,libpcap,pcre,libuv";
+# Only the libraries the binaries actually link (see readelf -d)
+DEPENDENCY="expat,json-c,libpcap,libuv";
 
 cp -Rp ${TMP_DIR}/captagent_build .
 cd captagent_build

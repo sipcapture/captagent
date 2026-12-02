@@ -21,11 +21,11 @@ apt-get -y install make gcc-12 libtool automake autoconf build-essential
 # flex
 apt-get -y install flex libfl-dev
 
-# libssl - libmcrypt
-apt-get -y install libssl-dev libmcrypt-dev libgcrypt20-dev
+# libssl
+apt-get -y install libssl-dev libgcrypt20-dev
 
 # various
-apt-get -y install curl libexpat-dev libpcap-dev libjson-c-dev bison libpcre3-dev libuv1-dev libgpg-error-dev
+apt-get -y install curl libexpat-dev libpcap-dev libjson-c-dev bison libuv1-dev libgpg-error-dev
 
 # ruby - fpm
 apt-get -y install ruby-dev rubygems
@@ -33,7 +33,8 @@ apt-get -y install ruby-dev rubygems
 gem install public_suffix -v 4.0.7
 gem install --no-document fpm -v 1.17.0
 
-DEPENDENCY=$(dpkg -l | grep -E "libmcrypt|libfl|libexpat|libpcap|libjson-c|libpcre3|libuv" | grep -Ev "dev|pcre32" | awk '{print $2}' | sed -e "s/:${ARCH}//g" | tr '\n' ',')
+# Only the libraries the binaries actually link (see readelf -d)
+DEPENDENCY=$(dpkg -l | grep -E "libexpat|libpcap|libjson-c|libuv" | grep -Ev "dev" | awk '{print $2}' | sed -e "s/:${ARCH}//g" | tr '\n' ',')
 # Remove last characters
 DEPENDENCY=${DEPENDENCY%?};
 
