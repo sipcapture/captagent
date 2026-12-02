@@ -1,7 +1,14 @@
 name: Build Packages
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and attach packages to (empty = build current ref only, no upload)"
+        required: false
+        default: ""
 
 jobs:
   build:
@@ -44,6 +51,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: captagent_build
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.ref }}
 
       - name: Make builder script executable
         run: chmod +x "${{ github.workspace }}/captagent_build/${{ matrix.builder }}/builder.sh"
@@ -61,3 +69,35 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: "${{ github.workspace }}/${{ matrix.artifact_pattern }}"
+
+  release:
+    name: Attach packages to release
+    needs: build
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Check package versions match tag
+        run: |
+          ls -l packages
+          bad=0
+          for f in packages/*.deb packages/*.rpm; do
+            case "$(basename "$f")" in
+              *"${TAG}"*) ;;
+              *) echo "::error::$(basename "$f") does not match tag ${TAG} (bump version in pkg/*/builder.sh)"; bad=1 ;;
+            esac
+          done
+          exit $bad
+
+      - name: Upload packages to release
+        run: gh release upload "$TAG" packages/*.deb packages/*.rpm --clobber --repo "$GITHUB_REPOSITORY"
