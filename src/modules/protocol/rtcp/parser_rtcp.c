@@ -97,18 +97,22 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
     return -1;
 
   int pno = 0, total = len;
+  const char *pkt_end = packet + len;
   LDEBUG("Parsing compound packet (total of %d bytes)\n", total);
 
   while(rtcp) {
 
     pno++;
 
+    /* the common header must fit in what is left of the packet */
+    if(total < (int)sizeof(rtcp_header_t)) break;
+
     switch(rtcp->type) {
 
       /* SR, sender report */
     case RTCP_SR: {
 
-        if(len < 28) {
+        if(total < 28) {
             LERR("Malformed SR RTCP - min len must be 28 bytes");
             return -1;
         }
@@ -126,7 +130,7 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
 
       if(sr->header.rc > 0) {
 
-          if(len < 52) {
+          if(total < 52) {
               LERR("Malformed SR RTCP");
               return -1;
           }
@@ -147,7 +151,7 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
       /* RR, receiver report */
     case RTCP_RR: {
 
-        if(len < 8) {
+        if(total < 8) {
             LERR("Malformed RR RTCP - min len must be 8 bytes");
             return -1;
         }
@@ -157,7 +161,7 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
 
       if(rr->header.rc > 0) {
 
-          if(len < 32) {
+          if(total < 32) {
               LERR("Malformed RR RTCP");
               return -1;
           }
@@ -184,6 +188,11 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
       /* if not needed send sdes */
       if(!send_sdes) break;
 
+      if(total < 8) {
+          LERR("Malformed SDES RTCP");
+          return -1;
+      }
+
       int items;
 
       rtcp_sdes_t *sdes = (rtcp_sdes_t*)rtcp;
@@ -191,15 +200,18 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
                                 ((uint32_t *)rtcp + ntohs(rtcp->length) + 1);
       rtcp_sdes_item_t *rsp, *rspn;
 
+      /* never trust the RTCP length beyond the captured data */
+      if((const char *)end > pkt_end)
+        end = (rtcp_sdes_item_t *)pkt_end;
+
       if (json_buf_append(json_buffer, buffer_len, &ret, SDES_REPORT_BEGIN_JSON,
           ntohl(sdes->csrc), sdes->header.rc) < 0)
         return -1;
 
       rsp = &sdes->item[0];
-      if (rsp >= end) break;
-      for (items = 0; rsp->type; rsp = rspn ) {
+      for (items = 0; (const char *)rsp + 2 <= (const char *)end && rsp->type; rsp = rspn ) {
         rspn = (rtcp_sdes_item_t *)((char*)rsp+rsp->len+2);
-        if (rspn >= end) {
+        if (rspn > end) {
           rsp = rspn;
           break;
         }
