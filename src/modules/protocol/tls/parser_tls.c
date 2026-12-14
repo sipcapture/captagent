@@ -424,6 +424,17 @@ static void add_flow(struct Flow *flow, int KEY, struct Handshake *handshake, u_
   }
 }
 
+// FREE the per-packet handshake scratch struct (add_flow() copies what it keeps)
+static void free_handshake(struct Handshake *handshake)
+{
+  if(!handshake)
+    return;
+  free(handshake->sessID_c);
+  free(handshake->sessID_s);
+  free(handshake->certificate_S);
+  free(handshake);
+}
+
 ///////////////////////// FUNCTIONS ////////////////////////////////////
 
 
@@ -915,6 +926,7 @@ int dissector_tls(const u_char *payload,
 	    unsigned int encr_key_len, write_iv_len = 0;
 	    struct _SslDecoder SslDecoder_Client = {0};
 	    struct _SslDecoder SslDecoder_Server = {0};
+	    u_int8_t *enc_pre_master_secret = NULL;
 
 	    /* the handshake message body must be inside the packet */
 	    if(hand_hdr_len > payload_end - pp) {
@@ -930,7 +942,11 @@ int dissector_tls(const u_char *payload,
 	      */
 	      enc_pms_len = hand_hdr_len - 2;
 	      
-	      u_int8_t *enc_pre_master_secret = malloc(sizeof(u_int8_t) * enc_pms_len);
+	      enc_pre_master_secret = malloc(sizeof(u_int8_t) * enc_pms_len);
+	      if(!enc_pre_master_secret) {
+		fprintf(stderr, "error on malloc enc_pre_master_secret\n");
+		goto error2;
+	      }
 	      memset(enc_pre_master_secret, 0, enc_pms_len);
 	      
 	      // save the enc_pre-master secret
@@ -1058,7 +1074,8 @@ int dissector_tls(const u_char *payload,
 
 	      // clean up memory
 	      free(key_block);
-	     
+	      key_block = NULL;
+
 	      /* CREATE DECODER CLIENT */
 	      ret = ssl_create_decoder(&SslDecoder_Client, cipher_algo, SslDecoder_Client.w_key, SslDecoder_Client.iv, el->handshake->cipher_suite.mode);
 	      if(ret < 0) {
@@ -1076,19 +1093,11 @@ int dissector_tls(const u_char *payload,
 	      // Assign SSL DECODER to Handshake
 	      el->handshake->ssl_decoder_cli = SslDecoder_Client;
 	      el->handshake->ssl_decoder_srv = SslDecoder_Server;
-	      
-	      /* ******* */
 
-	    error2: {
-		// clean up memory
-		free(handshake);
-		free(enc_pre_master_secret);
-		return -2;
-	      }
-	      
 	      // clean up memory
 	      free(enc_pre_master_secret);
-	    }	    
+	      enc_pre_master_secret = NULL;
+	    }
 	    
 	    pp = pp + hand_hdr_len;
 
@@ -1111,6 +1120,17 @@ int dissector_tls(const u_char *payload,
 	      break;
 	    }
 	    break;
+
+	    /* reached only through goto: failure while deriving the keys */
+	  error2:
+	    free(enc_pre_master_secret);
+	    free(key_block);
+	    free(SslDecoder_Client.w_key);
+	    free(SslDecoder_Server.w_key);
+	    free(SslDecoder_Client.iv);
+	    free(SslDecoder_Server.iv);
+	    free_handshake(handshake);
+	    return -2;
 	  }
 	case CERTIFICATE_REQUEST:
 	  {
@@ -1255,8 +1275,7 @@ int dissector_tls(const u_char *payload,
 	    // clean up memory
 	    free(encrypted);
 	    free(decrypted);
-	    free(handshake);
-	    return -1;
+	    goto error;
 	  }
 
 	  /* the plaintext and its NUL terminator must fit in decrypted_buff */
@@ -1279,24 +1298,21 @@ int dissector_tls(const u_char *payload,
 
 	} while(count < size_payload);
       }
+      free_handshake(handshake);
       if(el != NULL)
 	return decrLen; // it's TLS
       return 0;
     }
   }
-  
- error: {
-    // clean up memory
-    if(handshake->sessID_c)
-      free(handshake->sessID_c);
-    if(handshake->sessID_s)
-      free(handshake->sessID_s);
-    free(handshake);
-    return -1;
-  }
-  
+
+  /* normal exit: handshake, change cipher spec, alert, or not a TLS port */
+  free_handshake(handshake);
   if(is_tls == 1)
     return 0;
+  return -1;
+
+ error:
+  free_handshake(handshake);
   return -1;
 }
 
