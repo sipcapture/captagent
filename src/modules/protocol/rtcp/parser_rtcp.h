@@ -36,7 +36,8 @@
 \"packets_lost\":%d,\"lsr\":%u,\"dlsr\":%u}],\"report_count\":1,"
 
 #define SDES_REPORT_BEGIN_JSON "\"sdes_ssrc\":%u,\"sdes_report_count\":%u,\"sdes_information\":["
-#define SDES_REPORT_INFO_JSON "{\"type\":%u,\"text\":\"%.*s\"},"
+#define SDES_REPORT_INFO_BEGIN_JSON "{\"type\":%u,\"text\":\""
+#define SDES_REPORT_INFO_END_JSON "\"},"
 
 
 extern int send_sdes;

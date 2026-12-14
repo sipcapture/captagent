@@ -48,6 +48,108 @@ static int json_buf_append(char *buf, int buf_len, int *pos, const char *fmt, ..
     return 0;
 }
 
+/*
+ * Length of the well-formed UTF-8 sequence at s (RFC 3629, Unicode table 3-7),
+ * looking at no more than avail bytes. Returns the sequence length (2-4) when
+ * it is valid, otherwise minus the number of bytes to replace with one U+FFFD:
+ * the lead byte plus the continuation bytes that were still valid (the
+ * "maximal subpart" rule), so a truncated sequence costs one replacement.
+ */
+static int utf8_sequence(const unsigned char *s, int avail)
+{
+    unsigned char lo = 0x80, hi = 0xbf;
+    int need, i;
+
+    if (s[0] >= 0xc2 && s[0] <= 0xdf) {
+        need = 2;
+    } else if (s[0] >= 0xe0 && s[0] <= 0xef) {
+        need = 3;
+        if (s[0] == 0xe0) lo = 0xa0;        /* no overlong forms */
+        else if (s[0] == 0xed) hi = 0x9f;   /* no UTF-16 surrogates */
+    } else if (s[0] >= 0xf0 && s[0] <= 0xf4) {
+        need = 4;
+        if (s[0] == 0xf0) lo = 0x90;        /* no overlong forms */
+        else if (s[0] == 0xf4) hi = 0x8f;   /* nothing above U+10FFFF */
+    } else {
+        return -1;                          /* 0x80-0xc1, 0xf5-0xff */
+    }
+
+    for (i = 1; i < need; i++) {
+        if (i >= avail || s[i] < lo || s[i] > hi)
+            return -i;
+        lo = 0x80;
+        hi = 0xbf;
+    }
+
+    return need;
+}
+
+/*
+ * Append at most len bytes of str as the body of a JSON string. Stops at the
+ * first NUL byte, like the "%.*s" conversion it replaces.
+ *
+ * - '"' and '\\' are escaped, as are control characters and 0x7f
+ * - well-formed UTF-8 (SDES text is UTF-8 per RFC 3550) is copied as is
+ * - ill-formed UTF-8 becomes \ufffd, so the output is always valid JSON
+ */
+static int json_buf_append_escaped(char *buf, int buf_len, int *pos,
+                                   const char *str, int len)
+{
+    static const char hex[] = "0123456789abcdef";
+    const unsigned char *s = (const unsigned char *)str;
+    int i = 0;
+
+    if (*pos < 0 || *pos >= buf_len)
+        return -1;
+
+    while (i < len && s[i] != '\0') {
+        unsigned char c = s[i];
+        char esc[6];
+        int n = 0, used = 1;
+
+        switch (c) {
+        case '"':  esc[n++] = '\\'; esc[n++] = '"';  break;
+        case '\\': esc[n++] = '\\'; esc[n++] = '\\'; break;
+        case '\b': esc[n++] = '\\'; esc[n++] = 'b';  break;
+        case '\f': esc[n++] = '\\'; esc[n++] = 'f';  break;
+        case '\n': esc[n++] = '\\'; esc[n++] = 'n';  break;
+        case '\r': esc[n++] = '\\'; esc[n++] = 'r';  break;
+        case '\t': esc[n++] = '\\'; esc[n++] = 't';  break;
+        default:
+            if (c < 0x20 || c == 0x7f) {
+                esc[n++] = '\\'; esc[n++] = 'u';
+                esc[n++] = '0';  esc[n++] = '0';
+                esc[n++] = hex[c >> 4];
+                esc[n++] = hex[c & 0x0f];
+            } else if (c < 0x80) {
+                esc[n++] = (char)c;
+            } else {
+                used = utf8_sequence(s + i, len - i);
+                if (used > 0) {
+                    memcpy(esc, s + i, (size_t)used);
+                    n = used;
+                } else {
+                    used = -used;
+                    memcpy(esc, "\\ufffd", 6);
+                    n = 6;
+                }
+            }
+            break;
+        }
+
+        /* keep room for the terminating NUL, as vsnprintf would */
+        if (n >= buf_len - *pos)
+            return -1;
+
+        memcpy(buf + *pos, esc, (size_t)n);
+        *pos += n;
+        i += used;
+    }
+
+    buf[*pos] = '\0';
+    return 0;
+}
+
 
 int check_rtcp_version (char *packet, int len) {
 
@@ -215,8 +317,11 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
           rsp = rspn;
           break;
         }
-        if (json_buf_append(json_buffer, buffer_len, &ret, SDES_REPORT_INFO_JSON,
-            rsp->type, rsp->len, rsp->content) < 0)
+        if (json_buf_append(json_buffer, buffer_len, &ret, SDES_REPORT_INFO_BEGIN_JSON,
+            rsp->type) < 0 ||
+            json_buf_append_escaped(json_buffer, buffer_len, &ret,
+            rsp->content, rsp->len) < 0 ||
+            json_buf_append(json_buffer, buffer_len, &ret, SDES_REPORT_INFO_END_JSON) < 0)
           return -1;
         items++;
       }
