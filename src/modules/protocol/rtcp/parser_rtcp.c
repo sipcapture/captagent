@@ -48,6 +48,58 @@ static int json_buf_append(char *buf, int buf_len, int *pos, const char *fmt, ..
     return 0;
 }
 
+/*
+ * Append at most len bytes of str as the body of a JSON string, escaping
+ * '"', '\\' and control characters. Stops at the first NUL byte, like the
+ * "%.*s" conversion it replaces. Bytes >= 0x80 are copied as is (SDES text
+ * is UTF-8 per RFC 3550).
+ */
+static int json_buf_append_escaped(char *buf, int buf_len, int *pos,
+                                   const char *str, int len)
+{
+    static const char hex[] = "0123456789abcdef";
+    int i;
+
+    if (*pos < 0 || *pos >= buf_len)
+        return -1;
+
+    for (i = 0; i < len && str[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)str[i];
+        char esc[6];
+        int n = 0;
+
+        switch (c) {
+        case '"':  esc[n++] = '\\'; esc[n++] = '"';  break;
+        case '\\': esc[n++] = '\\'; esc[n++] = '\\'; break;
+        case '\b': esc[n++] = '\\'; esc[n++] = 'b';  break;
+        case '\f': esc[n++] = '\\'; esc[n++] = 'f';  break;
+        case '\n': esc[n++] = '\\'; esc[n++] = 'n';  break;
+        case '\r': esc[n++] = '\\'; esc[n++] = 'r';  break;
+        case '\t': esc[n++] = '\\'; esc[n++] = 't';  break;
+        default:
+            if (c < 0x20 || c == 0x7f) {
+                esc[n++] = '\\'; esc[n++] = 'u';
+                esc[n++] = '0';  esc[n++] = '0';
+                esc[n++] = hex[c >> 4];
+                esc[n++] = hex[c & 0x0f];
+            } else {
+                esc[n++] = (char)c;
+            }
+            break;
+        }
+
+        /* keep room for the terminating NUL, as vsnprintf would */
+        if (n >= buf_len - *pos)
+            return -1;
+
+        memcpy(buf + *pos, esc, (size_t)n);
+        *pos += n;
+    }
+
+    buf[*pos] = '\0';
+    return 0;
+}
+
 
 int check_rtcp_version (char *packet, int len) {
 
@@ -203,8 +255,11 @@ int capt_parse_rtcp(char *packet, int len, char *json_buffer, int buffer_len) {
           rsp = rspn;
           break;
         }
-        if (json_buf_append(json_buffer, buffer_len, &ret, SDES_REPORT_INFO_JSON,
-            rsp->type, rsp->len, rsp->content) < 0)
+        if (json_buf_append(json_buffer, buffer_len, &ret, SDES_REPORT_INFO_BEGIN_JSON,
+            rsp->type) < 0 ||
+            json_buf_append_escaped(json_buffer, buffer_len, &ret,
+            rsp->content, rsp->len) < 0 ||
+            json_buf_append(json_buffer, buffer_len, &ret, SDES_REPORT_INFO_END_JSON) < 0)
           return -1;
         items++;
       }
