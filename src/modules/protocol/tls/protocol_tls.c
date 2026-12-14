@@ -186,6 +186,10 @@ int w_parse_tls(msg_t *msg) {
      define the Flow (allocate memory)
   */
   flow = malloc(sizeof(struct Flow));
+  if(flow == NULL) {
+    LERR("Error on malloc for flow");
+    return -3;
+  }
   memset(flow, 0, sizeof(struct Flow));
 
   flow->src_port = msg->rcinfo.src_port;     // src port
@@ -203,15 +207,26 @@ int w_parse_tls(msg_t *msg) {
   LDEBUG("KEY in proto_tcp = %d", Key_Hash);
 
   /** PREPARE THE KEY **/
-  while(profile_protocol[index].pvt_key_path == NULL) // search the profile protocol TLS
+  while(index < MAX_PROTOCOLS && profile_protocol[index].pvt_key_path == NULL) // search the profile protocol TLS
     index++;
 
+  if(index == MAX_PROTOCOLS) {
+    LERR("No private key configured for TLS");
+    free(flow);
+    return -5;
+  }
+
   int klen = strlen(profile_protocol[index].pvt_key_path);
-  
+  if(klen >= KEY_PATH) {
+    LERR("Private key path too long (%d bytes, max %d)", klen, KEY_PATH - 1);
+    free(flow);
+    return -5;
+  }
+
   // copy the key path to buffer key_path_buff
   memcpy(pvtkey_path, profile_protocol[index].pvt_key_path, klen);
   pvtkey_path[klen] = '\0';
-  
+
   // call READ_FILE to get the string from key
   PVTkey = read_file(pvtkey_path);
   if(PVTkey == NULL) {
@@ -221,57 +236,60 @@ int w_parse_tls(msg_t *msg) {
   }
 
   // call dissector
-  if((ret_len = dissector_tls((const u_char *) msg->data, msg->len, decrypted_buffer, DECR_LEN, msg->rcinfo.src_port, msg->rcinfo.dst_port, msg->rcinfo.ip_proto, flow, Key_Hash, PVTkey)) > 0) {
+  ret_len = dissector_tls((const u_char *) msg->data, msg->len, decrypted_buffer, DECR_LEN, msg->rcinfo.src_port, msg->rcinfo.dst_port, msg->rcinfo.ip_proto, flow, Key_Hash, PVTkey);
 
-    LDEBUG("DECRIPTED BUFFER TLS = %s", decrypted_buffer);
-    msg->data = decrypted_buffer; // decrypted buff --> Msg data
-    msg->len = ret_len;
-    msg->mfree = 1;
-  }
-  else if(ret_len == -3) {
-    LERR("Error on malloc for handshake");
-    if(msg->corrdata) 
-      {
-	free(msg->corrdata);
-	free(PVTkey);
-	free(flow);
-	msg->corrdata = NULL;
-      }
-    return -3;
-  }
-  else if(ret_len == -2) {
-    LERR("Error on decription packet");
-    if(msg->corrdata) 
-      {
-	free(msg->corrdata);
-	free(PVTkey);
-	free(flow);
-	msg->corrdata = NULL;
-      }
-    return -2;
-  }
-  else if(ret_len == -1) {
-    LERR("INVALID TLS/SSL packet");
-    if(msg->corrdata) 
-      {
-	free(msg->corrdata);
-	free(PVTkey);
-	free(flow);
-	msg->corrdata = NULL;
-      }
-    return -1;
-  }
-  
+  // the dissector copies what it keeps from flow and PVTkey
   free(PVTkey);
   free(flow);
-    
+
+  if(ret_len > 0) {
+
+    /* decrypted_buffer lives on this stack frame: hand a heap copy to the
+       message, which the transport frees because mfree is set */
+    char *plaintext = malloc(ret_len + 1);
+    if(plaintext == NULL) {
+      LERR("Error on malloc for decrypted TLS data");
+      ret_len = -3;
+    }
+    else {
+      memcpy(plaintext, decrypted_buffer, ret_len);
+      plaintext[ret_len] = '\0';
+
+      LDEBUG("DECRIPTED BUFFER TLS = %s", plaintext);
+      msg->data = plaintext; // decrypted buff --> Msg data
+      msg->len = ret_len;
+      msg->mfree = 1;
+
+      /* continue the capture plan with the decrypted payload */
+      return 1;
+    }
+  }
+
+  if(ret_len < 0) {
+    if(ret_len == -3)
+      LERR("Error on malloc for handshake");
+    else if(ret_len == -2)
+      LERR("Error on decription packet");
+    else
+      LERR("INVALID TLS/SSL packet");
+
+    if(msg->corrdata) {
+      free(msg->corrdata);
+      msg->corrdata = NULL;
+    }
+    return ret_len;
+  }
+
+  /* valid TLS record with no application data to pass on (handshake,
+     change cipher spec, alert, or a flow without keys): returning 0
+     stops the capture plan for this packet without an error */
+  LDEBUG("TLS packet found");
+  return 0;
+
 #else
   LERR("TLS has been not enabled. Please reconfigure captagent with param --enable-ssl and --enable-tls");
-#endif
-
-  LDEBUG("TLS packet found");
-
   return 0;
+#endif
 }
 
 
