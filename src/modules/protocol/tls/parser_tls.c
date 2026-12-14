@@ -443,6 +443,7 @@ int dissector_tls(const u_char *payload,
   struct Hash_Table *el = NULL;
   struct Handshake *handshake = NULL;
   const u_int8_t *pp = payload;
+  const u_int8_t *payload_end = payload + size_payload;
   /* unsigned char *PVTkey = NULL; // PVT KEY path */
   int decrLen = 0;
   int is_tls = 0;
@@ -479,7 +480,13 @@ int dissector_tls(const u_char *payload,
       (src_port == 5081 || dst_port == 5081))) {
 
     /** DISSECT THE PACKET **/
-  
+
+    /* the TLS record header must be inside the packet */
+    if(size_payload < TLS_HEADER_LEN) {
+      fprintf(stderr, "This is not a valid TLS/SSL packet\n");
+      goto error;
+    }
+
     struct header_tls_record *hdr_tls_rec = (struct header_tls_record*)(payload);
       
     u_int16_t type = 0;
@@ -521,6 +528,11 @@ int dissector_tls(const u_char *payload,
     if(type == HANDSHAKE) {
       
       do {
+	/* record header and handshake header must be inside the packet */
+	if(payload_end - pp < TLS_HEADER_LEN + HANDSK_HEADER_LEN) {
+	  fprintf(stderr, "This is not a valid TLS/SSL packet\n");
+	  goto error;
+	}
 	// move the pointer everytime part of the payload is detected
 	pp = pp + TLS_HEADER_LEN;
 	struct handshake_header * hand_hdr = (struct handshake_header*) pp;
@@ -893,7 +905,7 @@ int dissector_tls(const u_char *payload,
 	  {
 	    is_tls = 1;
 	    
-	    int hand_hdr_len = (hand_hdr->len[2]) + (hand_hdr->len[1] << 8) + (hand_hdr->len[0] << 8);
+	    int hand_hdr_len = (hand_hdr->len[2]) + (hand_hdr->len[1] << 8) + (hand_hdr->len[0] << 16);
 	    // variable for (Pre) Master Secret
 	    int enc_pms_len;
 	    int pms_len, ms_ret;
@@ -903,8 +915,13 @@ int dissector_tls(const u_char *payload,
 	    unsigned int encr_key_len, write_iv_len = 0;
 	    struct _SslDecoder SslDecoder_Client = {0};
 	    struct _SslDecoder SslDecoder_Server = {0};
-	    
-	    
+
+	    /* the handshake message body must be inside the packet */
+	    if(hand_hdr_len > payload_end - pp) {
+	      fprintf(stderr, "This is not a valid TLS/SSL packet\n");
+	      goto error;
+	    }
+
 	    if(hand_hdr_len > 33) {
 	      /**
 		 - RSA: the server's key is of type RSA. 
@@ -1073,10 +1090,9 @@ int dissector_tls(const u_char *payload,
 	      free(enc_pre_master_secret);
 	    }	    
 	    
-	    offset = TLS_HEADER_LEN + HANDSK_HEADER_LEN + hand_hdr_len;
 	    pp = pp + hand_hdr_len;
-	
-	    if(offset < size_payload) {
+
+	    if(pp < payload_end) {
 	      if(pp[0] == 0x14) {
 		more_records = 1;
 		/* break; */
@@ -1100,13 +1116,16 @@ int dissector_tls(const u_char *payload,
 	  {
 	    is_tls = 1;
 	    
-	    struct Cert_Req *cert_req = (struct Cert_Req*) pp;
+	    int hand_hdr_len = (hand_hdr->len[2]) + (hand_hdr->len[1] << 8) + (hand_hdr->len[0] << 16);
 
-	    int hand_hdr_len = (hand_hdr->len[2]) + (hand_hdr->len[1] << 8) + (hand_hdr->len[0] << 8);
+	    /* the handshake message body must be inside the packet */
+	    if(hand_hdr_len > payload_end - pp) {
+	      fprintf(stderr, "This is not a valid TLS/SSL packet\n");
+	      goto error;
+	    }
 	    pp = pp + hand_hdr_len;
-	    offset = TLS_HEADER_LEN + HANDSK_HEADER_LEN + sizeof(cert_req) + cert_req->dist_name_len;
-	  
-	    if(offset < size_payload) {
+
+	    if(pp < payload_end) {
 	      if(pp[0] != 0x0e) {
 		fprintf(stderr, "This is not a valid TLS/SSL packet\n");
 		goto error;
@@ -1123,8 +1142,8 @@ int dissector_tls(const u_char *payload,
 	  {
 	    is_tls = 1;
 	    
-	    int hand_hdr_len = (hand_hdr->len[2]) + (hand_hdr->len[1] << 8) + (hand_hdr->len[0] << 8);
-	
+	    int hand_hdr_len = (hand_hdr->len[2]) + (hand_hdr->len[1] << 8) + (hand_hdr->len[0] << 16);
+
 	    if(hand_hdr_len != 0) {
 	      fprintf(stderr, "This is not a valid TLS/SSL packet\n");
 	      goto error;
@@ -1190,17 +1209,33 @@ int dissector_tls(const u_char *payload,
 	
 	/* CHECK -- FIND SOLUTION IF THERE ARE MORE APP DATA IN THE SAME PKT */
 	do {
+	  /* the record header must be inside the packet */
+	  if(size_payload - count < TLS_HEADER_LEN) {
+	    fprintf(stderr, "This is not a valid TLS/SSL packet\n");
+	    goto error;
+	  }
 	  if(count != 0)
 	    hdr_tls_rec = (struct header_tls_record*)(payload+count);
 	  // move the pointer everytime part of the payload is detected
 	  pp = pp + TLS_HEADER_LEN;
 	  len = ntohs(hdr_tls_rec->len);
+
+	  /* the record body must be inside the packet */
+	  if(len > payload_end - pp) {
+	    fprintf(stderr, "This is not a valid TLS/SSL packet\n");
+	    goto error;
+	  }
 	  count = count + TLS_HEADER_LEN + len;
 
 	  // allocate space for encryption and decryption buffers
 	  encrypted = calloc(len+1, sizeof(unsigned char));
 	  decrypted = calloc(len+1, sizeof(unsigned char));
-	  
+	  if(!encrypted || !decrypted) {
+	    free(encrypted);
+	    free(decrypted);
+	    goto error;
+	  }
+
 	  // copy the ENCRIPTED application data into "encrypted" buffer
 	  memcpy(encrypted, pp, len);
 	  
@@ -1224,15 +1259,25 @@ int dissector_tls(const u_char *payload,
 	    return -1;
 	  }
 
+	  /* the plaintext and its NUL terminator must fit in decrypted_buff */
+	  if(decrLen < 0 || decrLen >= msg_len) {
+	    fprintf(stderr, "Decrypted TLS record too large (%d bytes)\n", decrLen);
+	    free(encrypted);
+	    free(decrypted);
+	    goto error;
+	  }
+
 	  /* copy decrypted buffer to decrypted_buff */
 	  memcpy(decrypted_buff, decrypted, decrLen);
-	     
+	  decrypted_buff[decrLen] = '\0';
+
+	  // clean up memory
+	  free(encrypted);
+	  free(decrypted);
+
 	  pp = pp + len;
-	  
+
 	} while(count < size_payload);
-	// clean up memory
-	free(encrypted);
-	free(decrypted);
       }
       if(el != NULL)
 	return decrLen; // it's TLS
