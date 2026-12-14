@@ -62,6 +62,11 @@
 
 pthread_rwlock_t ipport_lock;
 
+/* private key, read once in load_module(); readers hold pvt_key_lock
+   while using it so a reload cannot free it under them */
+static unsigned char *pvt_key = NULL;
+static pthread_rwlock_t pvt_key_lock = PTHREAD_RWLOCK_INITIALIZER;
+
 unsigned int profile_size   = 0;
 
 xml_node *module_xml_config = NULL;
@@ -74,6 +79,7 @@ static int unload_module(void);
 static int description(char *descr);
 static int statistic(char *buf, size_t len);
 static uint64_t serial_module(void);
+static void load_pvt_key(void);
 
 
 static cmd_export_t cmds[] = {
@@ -93,8 +99,6 @@ struct module_exports exports = {
   serial_module
 };
 
-#define KEY_PATH  400
-
 /* ### CAPTAGENT FUNCTIONS ### */
 
 int bind_api(protocol_module_api_t* api)
@@ -111,29 +115,24 @@ int bind_api(protocol_module_api_t* api)
 static unsigned char * read_file(char *name) {
 
   FILE *file = NULL;
-  unsigned long fileLen = 0;
+  long fileLen = 0;
   unsigned char *buffer = NULL;
 
-  char path[1000];
-
-  if(getcwd(path, 1000) == NULL)
-    LERR("GETCWD ERROR -> wrong path resolution");
-
-  strcat(path, "/");
-  strcat(path, name);
-  
   // Open file
   file = fopen(name, "rb");
   if (!file) {
     LERR("Unable to open file %s", name);
     return NULL;
   }
-  
+
   // Get file length
-  fseek(file, 0, SEEK_END);
-  fileLen = ftell(file);
-  fseek(file, 0, SEEK_SET);
-  
+  if(fseek(file, 0, SEEK_END) != 0 || (fileLen = ftell(file)) < 0 ||
+     fseek(file, 0, SEEK_SET) != 0) {
+    LERR("Unable to get the size of file %s", name);
+    fclose(file);
+    return NULL;
+  }
+
   // Allocate memory
   buffer = calloc((fileLen + 1), sizeof(unsigned char));
   if(buffer == NULL) {
@@ -141,11 +140,16 @@ static unsigned char * read_file(char *name) {
     fclose(file);
     return NULL;
   }
-  
+
   // Read file contents into buffer
-  fread(buffer, fileLen, 1, file);
+  if(fileLen > 0 && fread(buffer, fileLen, 1, file) != 1) {
+    LERR("Unable to read file %s", name);
+    free(buffer);
+    fclose(file);
+    return NULL;
+  }
   fclose(file);
-  
+
   return buffer;
 }
 
@@ -171,13 +175,11 @@ int w_parse_tls(msg_t *msg) {
   
 #ifdef USE_SSL
 
-  int ret_len = 0, index = 0;
+  int ret_len = 0;
   char decrypted_buffer[DECR_LEN] = {0};
   struct Flow * flow = NULL;
   int Key_Hash = 0;
-  char pvtkey_path[KEY_PATH];   // PVT KEY path buff
-  unsigned char *PVTkey = NULL; // PVT KEY path
-  
+
   
   msg->mfree = 0;
 
@@ -206,40 +208,20 @@ int w_parse_tls(msg_t *msg) {
 
   LDEBUG("KEY in proto_tcp = %d", Key_Hash);
 
-  /** PREPARE THE KEY **/
-  while(index < MAX_PROTOCOLS && profile_protocol[index].pvt_key_path == NULL) // search the profile protocol TLS
-    index++;
-
-  if(index == MAX_PROTOCOLS) {
-    LERR("No private key configured for TLS");
-    free(flow);
-    return -5;
-  }
-
-  int klen = strlen(profile_protocol[index].pvt_key_path);
-  if(klen >= KEY_PATH) {
-    LERR("Private key path too long (%d bytes, max %d)", klen, KEY_PATH - 1);
-    free(flow);
-    return -5;
-  }
-
-  // copy the key path to buffer key_path_buff
-  memcpy(pvtkey_path, profile_protocol[index].pvt_key_path, klen);
-  pvtkey_path[klen] = '\0';
-
-  // call READ_FILE to get the string from key
-  PVTkey = read_file(pvtkey_path);
-  if(PVTkey == NULL) {
-    fprintf(stderr, "invalid private key\n");
+  /** THE KEY was read once in load_module() **/
+  pthread_rwlock_rdlock(&pvt_key_lock);
+  if(pvt_key == NULL) {
+    pthread_rwlock_unlock(&pvt_key_lock);
+    LERR("No usable private key loaded for TLS");
     free(flow);
     return -5;
   }
 
   // call dissector
-  ret_len = dissector_tls((const u_char *) msg->data, msg->len, decrypted_buffer, DECR_LEN, msg->rcinfo.src_port, msg->rcinfo.dst_port, msg->rcinfo.ip_proto, flow, Key_Hash, PVTkey);
+  ret_len = dissector_tls((const u_char *) msg->data, msg->len, decrypted_buffer, DECR_LEN, msg->rcinfo.src_port, msg->rcinfo.dst_port, msg->rcinfo.ip_proto, flow, Key_Hash, pvt_key);
+  pthread_rwlock_unlock(&pvt_key_lock);
 
-  // the dissector copies what it keeps from flow and PVTkey
-  free(PVTkey);
+  // the dissector copies what it keeps from flow
   free(flow);
 
   if(ret_len > 0) {
@@ -396,7 +378,7 @@ static int load_module(xml_node *config) {
       break;
     }
 
-    memset(&profile_protocol[profile_size], 0, sizeof(profile_database_t));
+    memset(&profile_protocol[profile_size], 0, sizeof(profile_protocol[profile_size]));
 
     /* set values */
     profile_protocol[profile_size].name = strdup(profile->attr[1]);
@@ -446,10 +428,10 @@ static int load_module(xml_node *config) {
 	  r = strncmp(key, "private-key-path", 16);
 	  if(r == 0) {
 	    /* profile_protocol[profile_size].pvt_key_path = strdup(value); */
+	    free(profile_protocol[profile_size].pvt_key_path);
 	    profile_protocol[profile_size].pvt_key_path = calloc((len + 1), sizeof(char));
 	    strncpy(profile_protocol[profile_size].pvt_key_path, params->attr[3], len);
 	  }
-	  else profile_protocol[profile_size].pvt_key_path = NULL;
 	}
 	
       nextparam: params = params->next;
@@ -465,15 +447,55 @@ static int load_module(xml_node *config) {
   /* free */
   free_module_xml_config();
 
+  load_pvt_key();
+
   return 0;
 }
 
 
+/* swap in a new private key (or NULL) once no packet is using the old one */
+static void set_pvt_key(unsigned char *key) {
+
+  unsigned char *old;
+
+  pthread_rwlock_wrlock(&pvt_key_lock);
+  old = pvt_key;
+  pvt_key = key;
+  pthread_rwlock_unlock(&pvt_key_lock);
+
+  free(old);
+}
+
+/* read the private key of the first profile that configures one */
+static void load_pvt_key(void) {
+
+#ifdef USE_SSL
+  unsigned char *key = NULL;
+  unsigned int i;
+
+  for (i = 0; i < profile_size; i++) {
+    if (profile_protocol[i].pvt_key_path) {
+      key = read_file(profile_protocol[i].pvt_key_path);
+      if (key == NULL)
+	LERR("Unable to load TLS private key from %s", profile_protocol[i].pvt_key_path);
+      break;
+    }
+  }
+  if (i == profile_size)
+    LERR("No private-key-path configured for TLS");
+
+  set_pvt_key(key);
+#endif
+}
+
+
 static int free_profile(unsigned int idx) {
-  
+
   if (profile_protocol[idx].name)	 free(profile_protocol[idx].name);
   if (profile_protocol[idx].description) free(profile_protocol[idx].description);
-  
+  free(profile_protocol[idx].pvt_key_path);
+  profile_protocol[idx].pvt_key_path = NULL;
+
   return 1;
 }
 
@@ -482,6 +504,8 @@ static int unload_module(void) {
   unsigned int i = 0;
 
   LNOTICE("unloaded module %s", module_name);
+
+  set_pvt_key(NULL);
 
   for (i = 0; i < profile_size; i++) {
     free_profile(i);
