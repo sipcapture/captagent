@@ -306,7 +306,8 @@ static void update_cert(struct Hash_Table **elem_flow, struct Handshake **handsh
 {
   // copy certificate_S
   if(len_cert > 1) {
-    if(cc == CERT_S) {
+    /* the dissector does not extract the certificate yet (certificate_S stays NULL) */
+    if(cc == CERT_S && (*handshake)->certificate_S != NULL) {
       (*elem_flow)->handshake->certificate_S = malloc(sizeof(unsigned char) * len_cert);
       memcpy((*elem_flow)->handshake->certificate_S, (*handshake)->certificate_S, len_cert);
     }
