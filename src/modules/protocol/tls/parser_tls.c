@@ -814,14 +814,16 @@ int dissector_tls(const u_char *payload,
 		  fprintf(stderr, "This is not a valid TLS/SSL packet\n");
 		  goto error;
 		}
-		
-	        unsigned char cert[subcert_len];
-		
-		// Copy the Certificate from Server
-		memcpy(cert, pp + 3, subcert_len);
+		/* the sub-certificate must not overrun the declared certificate list */
+		if(subcert_len + 3 > cert_len_total - subcert_len_total) {
+		  fprintf(stderr, "This is not a valid TLS/SSL packet\n");
+		  goto error;
+		}
+
+		// The Certificate from Server is at pp + 3, subcert_len bytes
 		// Save the certificate in a file "cert.der"
 		/* if(s == 1) */
-		/*   save_certificate_FILE(cert, subcert_len); */
+		/*   save_certificate_FILE(pp + 3, subcert_len); */
 		/***
 		    --- TODO function to split the certificate chain ---
 		***/
